@@ -68,6 +68,19 @@
 \definecolor{softgreen}{RGB}{226,242,232}
 \definecolor{softorange}{RGB}{253,238,215}
 \definecolor{softpurple}{RGB}{238,234,250}
+\colorlet{registerwrite}{navy!11}
+\colorlet{registerread}{navy!4}
+\tikzset{register halves/.style={
+  draw=navy,
+  path picture={
+    \fill[registerwrite] (path picture bounding box.south west)
+      rectangle (path picture bounding box.north);
+    \fill[registerread] (path picture bounding box.south)
+      rectangle (path picture bounding box.north east);
+    \draw[navy!25] (path picture bounding box.south) -- (path picture bounding box.north);
+  }
+}}
+
 
 \setbeamercolor{palette primary}{bg=navy,fg=white}
 \setbeamercolor{palette secondary}{bg=deepblue,fg=white}
@@ -381,20 +394,61 @@ Dr. J. Burns
   \end{itemize}
   \item \key{The Five Stages and Pipeline State}
   \begin{itemize}
-    \item IF, ID, EX, MEM, and WB; pipeline registers and AArch64 instruction paths.
+    \item IF, ID, EX, MEM, and WB; instruction data, destinations, and pipelined control.
   \end{itemize}
   \item \key{Hazards, Forwarding, and Stalls}
   \begin{itemize}
-    \item Structural and data hazards, forwarding paths, and load-use stalls.
+    \item Structural and data hazards, forwarding, and load-use interlocks.
   \end{itemize}
-  \item \key{Control Flow and Pipeline Performance}
+  \item \key{Control Flow and Branch Prediction}
   \begin{itemize}
-    \item AArch64 branches, flushing, CPI, and execution time; summary and self-tests.
+    \item Next-PC selection, direction and target prediction, and misprediction recovery.
+  \end{itemize}
+  \item \key{Complete Pipeline and Performance}
+  \begin{itemize}
+    \item Full datapath, cycle counts, CPI, and self-tests.
   \end{itemize}
 \end{enumerate}
 \end{frame}
 
 \sectiondivider{PART 1}{Pipelining Principles and Timing}
+
+\begin{frame}{Single-Cycle Execution Uses Hardware Inefficiently}
+\small
+\begin{itemize}\setlength{\itemsep}{6pt}
+\item \key{Every instruction gets the same long clock cycle.} The longest supported path---a load in this datapath---sets the period. A simple \code{add} must wait just as long, although it does not access data memory.
+\item \key{Resources cannot begin work on the next instruction.} Once instruction memory supplies the instruction, it cannot fetch another for execution during that cycle. Once the ALU produces its result, it cannot start another instruction.
+\item \key{Resources do useful work at different times.} Fetch happens early; ALU and data-memory operations follow. The register file supplies operands early and may receive a result at the closing clock edge.
+\item \key{This limits hardware utilisation and clock speed.} Real memory-access times can vary, making fixed, one-cycle instruction completion unsuitable for a modern high-performance processor.
+\end{itemize}
+\vspace{.14cm}
+\key{Pipelining:} while one instruction uses the ALU, another reads registers and another is fetched. These operations occur \key{in parallel}.
+\end{frame}
+
+\begin{frame}{Assembly-Line Analogy}
+\small
+Imagine five workstations, each performing one part of making a product. Every product must pass through all five stations in order.
+\vspace{.14cm}
+\begin{center}
+\begin{tikzpicture}[font=\small,x=1cm,y=.9cm]
+\foreach \x/\n in {0/1,2.55/2,5.1/3,7.65/4,10.2/5}{
+\node[font=\small\bfseries] at (\x,.4) {Station \n};}
+\node[anchor=west,font=\small\bfseries] at (-1.15,1.05) {One product at a time: A reaches the final station};
+\node[draw=navy,fill=gold!22,minimum width=2.25cm,minimum height=.64cm] at (10.2,-.18) {Product A};
+\foreach \x in {0,2.55,5.1,7.65}{
+\node[draw=navy,fill=softgray,minimum width=2.25cm,minimum height=.64cm] at (\x,-.18) {Idle};}
+\node[anchor=west,font=\small\bfseries] at (-1.15,-1.05) {Pipelined: snapshot after the assembly line fills};
+\foreach \x/\p/\col in {0/E/lightblue,2.55/D/softpurple,5.1/C/softgreen,7.65/B/softorange,10.2/A/gold!22}{
+\node[draw=navy,fill=\col,minimum width=2.25cm,minimum height=.64cm] at (\x,-1.65) {Product \p};}
+\end{tikzpicture}
+\end{center}
+\begin{itemize}\setlength{\itemsep}{4pt}
+\item Without overlap, stations 1--4 wait until A finishes. With pipelining, stations work on different products \key{in parallel}.
+\item Once full, the line can ideally finish one product per cycle. The slowest station sets the cycle time; each product still visits all five stations.
+\end{itemize}
+\vspace{.02cm}
+\key{Processor mapping:} products are instructions; workstations are pipeline stages.
+\end{frame}
 
 \begin{frame}{Pipeline Assumptions}
 \small
@@ -434,62 +488,77 @@ The ISA does not prescribe five stages. Separate instruction and data access por
 \end{frame}
 
 \begin{frame}{Overlapping Instructions}
-
-\code{I1}, \code{I2}, \ldots, \code{I5} label successive instructions in program order; \code{I1} is the oldest.
-
+\small \code{I1}--\code{I5} are in program order. \key{Older} = earlier in that order; \key{younger} = later.
+\vspace{.16cm}
+\begin{columns}[T,onlytextwidth]
+\column{.36\textwidth}
+\begin{block}{Instruction sequence}
+\ttfamily\small
+\begin{tabular}{@{}l@{}}
+I1: add x1, x2, x3 \\
+I2: ldr x4, [x5, \#16] \\
+I3: sub x6, x7, x8 \\
+I4: str x9, [x29, \#16] \\
+I5: ldr x10, [x11, \#8]
+\end{tabular}
+\end{block}
+\small \code{x29} (fp) points to an allocated stack frame.
+\column{.61\textwidth}
+\key{Single-cycle: one instruction in progress}
 \begin{center}
-\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
-\node[anchor=west,font=\bfseries] at (0,2.6) {Single-cycle: one complete instruction per long cycle};
-\foreach \x/\lab in {0/I1,4.3/I2,8.6/I3} {
-  \node[draw=navy,fill=lightblue,minimum width=4.05cm,minimum height=.65cm] at (\x+2,1.8) {\lab: all five stages};
-}
-\node[anchor=west,font=\bfseries] at (0,.9) {Pipelined: different instructions use different stages};
-\foreach \x/\lab/\col in {0/I5: IF/lightblue,2.6/I4: ID/softpurple,5.2/I3: EX/softgreen,7.8/I2: MEM/softorange,10.4/I1: WB/gold!22} {
-  \node[draw=navy,fill=\col,minimum width=2.45cm,minimum height=.65cm] at (\x+1.2,0.1) {\lab};
-}
-\node[anchor=west] at (0,-.65) {One snapshot of a full pipeline. Each instruction advances at the next clock edge.};
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=1cm]
+\node[draw=navy,fill=lightblue,minimum width=8.1cm,minimum height=.65cm] at (3.3,0)
+ {I1: complete instruction in one long clock cycle};
 \end{tikzpicture}
 \end{center}
-
-\begin{itemize}\setlength{\itemsep}{7pt}
-  \item The hardware overlaps work on several instructions without changing program order.
-  \item The shorter clock permits more instructions to finish per unit of time once the pipeline is full.
+\key{Pipelined: five instructions in progress}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=1cm]
+\foreach \x/\lab/\col in {0/{I5: IF}/lightblue,1.65/{I4: ID}/softpurple,3.3/{I3: EX}/softgreen,4.95/{I2: MEM}/softorange,6.6/{I1: WB}/gold!22} {
+\node[draw=navy,fill=\col,minimum width=1.5cm,minimum height=.65cm] at (\x,0) {\lab};}
+\end{tikzpicture}
+\end{center}
+\small Snapshots of work in progress, assuming no delays or discarded instructions. A full pipeline ideally completes \key{one instruction per pipeline cycle}.
+\end{columns}
+\vspace{.15cm}
+\begin{itemize}\setlength{\itemsep}{4pt}
+\item These instructions are independent; assume the accessed memory locations are distinct.
+\item Different stages work on different instructions in parallel; instructions finish in program order.
 \end{itemize}
-
 \end{frame}
 
 \begin{frame}{Clock Period and Stage Balance}
-\begin{center}
 \small
-\renewcommand{\arraystretch}{1.18}
-\setlength{\tabcolsep}{5pt}
+\key{What changes when we pipeline the same datapath?} Compare the clock periods using the assumed delays below. One picosecond (ps) is $10^{-12}$ seconds.
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
 \rowcolors{2}{softgray}{white}
 \begin{tabular}{llllll}
 \toprule
 \rowcolor{white}
 \textbf{Stage} & \textbf{IF} & \textbf{ID} & \textbf{EX} & \textbf{MEM} & \textbf{WB} \\
 \midrule
-Delay (picoseconds, ps) & 200 & 100 & 200 & 200 & 100 \\
+Delay (ps) & 200 & 100 & 200 & 200 & 100 \\
 \bottomrule
 \end{tabular}
 \end{center}
-
-\small One picosecond is $10^{-12}$ seconds. Assume 20 ps of register and clocking overhead.\normalsize
-\begin{block}{Illustrative Timing Calculation}
-Single-cycle period: $T_{\mathrm{single}} = \sum t_{\mathrm{stage}}+t_{\mathrm{reg}} = 800+20=820$ ps.\\[0.12cm]
-Pipeline period: $T_{\mathrm{pipe}} = \max(t_{\mathrm{stage}}) + t_{\mathrm{reg}} = 200+20 = 220$ ps.
-\end{block}
-
-\begin{itemize}\setlength{\itemsep}{4pt}
-  \item The slowest stage limits the clock. Spare time in ID and WB does not shorten a 200 ps stage.
-  \item Once the pipeline is full, it can ideally \key{complete one instruction every 220 ps}, because several instructions are progressing simultaneously.
-  \item For a long independent stream, the ideal speedup approaches $820/220 \approx 3.73$.
+Assume 20 ps of register and clocking overhead in each design.
+\par\vspace{.12cm}
+\key{Single-cycle:} allow time for the complete instruction path.\\
+$T_{\mathrm{single}}=200+100+200+200+100+20=820$ ps.\\[.08cm]
+\key{Pipelined:} one stage per clock; the slowest stage sets the period.\\
+$T_{\mathrm{pipe}}=\max(200,100,200,200,100)+20=220$ ps.
+\par\vspace{.12cm}
+\begin{itemize}\setlength{\itemsep}{3pt}
+\item \key{Stage balance:} ID and WB finish early but must wait for the same clock edge as the slower stages.
+\item Once full, the pipeline can ideally \key{complete one instruction every 220 ps}, because several instructions progress in parallel.
 \end{itemize}
-
 \end{frame}
 
 \begin{frame}{Reading a Pipeline Timing Diagram}
-\begin{center}\begin{tikzpicture}[x=0.83cm,y=0.70cm]
+\small The same five independent instructions, assuming no delays or discarded instructions.
+\begin{center}\begin{tikzpicture}[x=.80cm,y=.63cm]
+\fill[softgray] (4.51,.42) rectangle (5.49,-5.48);
 \node[anchor=east,font=\small\ttfamily\bfseries] at (0,0) {Cycle};
 \node[font=\small\ttfamily] at (1,0) {1};
 \node[font=\small\ttfamily] at (2,0) {2};
@@ -499,45 +568,75 @@ Pipeline period: $T_{\mathrm{pipe}} = \max(t_{\mathrm{stage}}) + t_{\mathrm{reg}
 \node[font=\small\ttfamily] at (6,0) {6};
 \node[font=\small\ttfamily] at (7,0) {7};
 \node[font=\small\ttfamily] at (8,0) {8};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-1) {\code{add x1, x2, x3}};
+\node[font=\small\ttfamily] at (9,0) {9};
+\node[anchor=west,font=\small\ttfamily] at (-5.5,-1) {add x1, x2, x3};
 \node[tcell,fill=lightblue] (r1c1) at (1,-1) {IF};
 \node[tcell,fill=softpurple] (r1c2) at (2,-1) {ID};
 \node[tcell,fill=softgreen] (r1c3) at (3,-1) {EX};
 \node[tcell,fill=softorange] (r1c4) at (4,-1) {MEM};
 \node[tcell,fill=gold!22] (r1c5) at (5,-1) {WB};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-2) {\code{sub x4, x5, x6}};
+\node[anchor=west,font=\small\ttfamily] at (-5.5,-2) {ldr x4, [x5, \#16]};
 \node[tcell,fill=lightblue] (r2c2) at (2,-2) {IF};
 \node[tcell,fill=softpurple] (r2c3) at (3,-2) {ID};
 \node[tcell,fill=softgreen] (r2c4) at (4,-2) {EX};
 \node[tcell,fill=softorange] (r2c5) at (5,-2) {MEM};
 \node[tcell,fill=gold!22] (r2c6) at (6,-2) {WB};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-3) {\code{and x7, x8, x9}};
+\node[anchor=west,font=\small\ttfamily] at (-5.5,-3) {sub x6, x7, x8};
 \node[tcell,fill=lightblue] (r3c3) at (3,-3) {IF};
 \node[tcell,fill=softpurple] (r3c4) at (4,-3) {ID};
 \node[tcell,fill=softgreen] (r3c5) at (5,-3) {EX};
 \node[tcell,fill=softorange] (r3c6) at (6,-3) {MEM};
 \node[tcell,fill=gold!22] (r3c7) at (7,-3) {WB};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-4) {\code{orr x10, x11, x12}};
+\node[anchor=west,font=\small\ttfamily] at (-5.5,-4) {str x9, [x29, \#16]};
 \node[tcell,fill=lightblue] (r4c4) at (4,-4) {IF};
 \node[tcell,fill=softpurple] (r4c5) at (5,-4) {ID};
 \node[tcell,fill=softgreen] (r4c6) at (6,-4) {EX};
 \node[tcell,fill=softorange] (r4c7) at (7,-4) {MEM};
 \node[tcell,fill=gold!22] (r4c8) at (8,-4) {WB};
-
-
+\node[anchor=west,font=\small\ttfamily] at (-5.5,-5) {ldr x10, [x11, \#8]};
+\node[tcell,fill=lightblue] (r5c5) at (5,-5) {IF};
+\node[tcell,fill=softpurple] (r5c6) at (6,-5) {ID};
+\node[tcell,fill=softgreen] (r5c7) at (7,-5) {EX};
+\node[tcell,fill=softorange] (r5c8) at (8,-5) {MEM};
+\node[tcell,fill=gold!22] (r5c9) at (9,-5) {WB};
 \end{tikzpicture}\end{center}
-\begin{itemize}\setlength{\itemsep}{7pt}
-  \item Read a row to follow one instruction. Read a column to see the work occurring in one cycle.
-  \item Four independent instructions take $4+4=8$ cycles from first fetch to final WB.
-  \item The initial fill and final drain prevent a short sequence from achieving one instruction per cycle overall.
+\begin{itemize}\setlength{\itemsep}{3pt}
+\item Read a row to follow an instruction; read a column to see one clock cycle.
+\item In cycle 5, all five stages are occupied. Five instructions take $5+4=9$ cycles through final WB.
+\item For \code{str}, MEM writes memory; WB performs no register write.
 \end{itemize}
+\end{frame}
 
+\begin{frame}{Five-Instruction Execution Time and Speedup}
+\small
+Use the five-instruction sequence on the preceding slide. Start with an empty pipeline and assume no delays or discarded instructions.
+\begin{center}
+\renewcommand{\arraystretch}{1.17}
+\setlength{\tabcolsep}{5pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{6cm}>{\raggedright\arraybackslash}p{6.9cm}}
+\toprule
+\rowcolor{white}
+\textbf{Measurement} & \textbf{Calculation} \\
+\midrule
+Single-cycle: all five instructions & $5\times820=4100$ ps. \\
+Pipeline: first instruction & $5\times220=1100$ ps. \\
+Pipeline: all five instructions & $1100+4\times220=1980$ ps: nine cycles. \\
+Pipeline: average per instruction & $1980/5=396$ ps. \\
+Speedup for these five instructions & $4100/1980\approx2.07\times$. \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}\setlength{\itemsep}{5pt}
+\item All stages share a 220 ps clock. The first instruction spends one complete cycle in each of the five stages, including the faster stages.
+\item Each following instruction completes one cycle later. The 220 ps completion interval applies once the pipeline is full; the finite-run average includes filling and draining.
+\end{itemize}
 \end{frame}
 
 \begin{frame}{Latency, Throughput, and Ideal CPI}
 \begin{center}
 \small
-\renewcommand{\arraystretch}{1.28}
+\renewcommand{\arraystretch}{1.15}
 \setlength{\tabcolsep}{5pt}
 \rowcolors{2}{softgray}{white}
 \begin{tabular}{>{\raggedright\arraybackslash}p{3.8cm}>{\raggedright\arraybackslash}p{9.2cm}}
@@ -546,15 +645,19 @@ Pipeline period: $T_{\mathrm{pipe}} = \max(t_{\mathrm{stage}}) + t_{\mathrm{reg}
 \textbf{Quantity} & \textbf{Meaning in this model} \\
 \midrule
 Instruction latency & Five cycles from IF through WB: $5\times220=1100$ ps. \\
-Steady-state throughput & One instruction reaches WB every 220 ps when there are no hazards. \\
+Steady-state throughput & One instruction reaches WB every 220 ps when there are no delays or discarded instructions. \\
 Finite sequence & $N$ instructions require $N+4$ cycles in an initially empty pipeline. \\
-Cycles per instruction (CPI) & $\mathrm{CPI}=(N+4)/N$ without stalls or flushes. \\
+Cycles per instruction (CPI) & $\mathrm{CPI}=(N+4)/N$ without delays or discarded instructions. \\
 \bottomrule
 \end{tabular}
 \end{center}
 \vspace{0.1cm}
-\begin{block}{Pipelining Improves Throughput}
-The example pipeline has a longer per-instruction latency than the 820 ps single-cycle design, but finishes a long instruction stream sooner.
+\begin{block}{Long Streams Amortise Filling and Draining}
+\small
+For $N$ instructions, the average elapsed time per instruction is
+$220(N+4)/N=220+880/N$ ps.\\[.08cm]
+As $N$ grows, the average approaches 220 ps and the speedup approaches
+$820/220\approx3.73\times$. This limit assumes no delays or discarded instructions.
 \end{block}
 
 \end{frame}
@@ -579,13 +682,13 @@ The example pipeline has a longer per-instruction latency than the 820 ps single
 \draw[flow] (e)--(pc);\draw[flow] (pc)--(m);
 \draw[flow] (m)--(pd);\draw[flow] (pd)--(w);
 \draw[flow] (w.south) -- ++(0,-1) -| (d.south);
-\node[font=\small,fill=white,inner sep=2pt] at (5.6,-1) {WB result returns to the register file};
+\node[font=\small,anchor=north] at (6.8,-1.94) {WB result returns to the register file};
 \end{tikzpicture}
 \end{center}
 
 \begin{itemize}\setlength{\itemsep}{7pt}
   \item Pipeline registers hold each stage\textquotesingle s outputs until the next clock edge.
-  \item Different instructions occupy these stages concurrently.
+  \item Different instructions occupy these stages in parallel.
   \item An instruction passes through every stage, but only enables the actions it needs.
 \end{itemize}
 
@@ -618,6 +721,7 @@ The example pipeline has a longer per-instruction latency than the 820 ps single
 \end{frame}
 
 \begin{frame}{EX: Arithmetic, Addresses, and Branches}
+\small These are separate examples: each row shows what one instruction needs EX to do.
 \begin{center}
 \small
 \renewcommand{\arraystretch}{1.28}
@@ -636,7 +740,7 @@ The example pipeline has a longer per-instruction latency than the 820 ps single
 \end{tabular}
 \end{center}
 \begin{block}{Values Needed in EX}
-\key{Forwarding} supplies a newer result directly to a dependent instruction instead of using the older value read in ID. It also supplies store data and the \code{cbz}/\code{cbnz} test operand in this model.
+\small Arithmetic instructions need their operands; loads and stores need the base address; \code{cbz}/\code{cbnz} need the register value being tested. A store\textquotesingle s data must also be passed to MEM.
 \end{block}
 
 \end{frame}
@@ -666,6 +770,111 @@ An ALU result is available at the end of EX. A loaded value becomes available at
 
 \end{frame}
 
+\subsection{Keeping Results and Destinations Together}
+\begin{frame}{Keeping Results and Destinations Together}
+\begin{itemize}\setlength{\itemsep}{10pt}
+\item An older instruction can write its result in WB while a younger instruction is being decoded in ID.
+\item The register file's write port needs the result, the destination register number, and a write-enable. In the next example, both instructions have a destination register.
+\item Which instruction supplies the destination register for the write happening now?
+\end{itemize}
+\end{frame}
+
+\begin{frame}{A Cycle with Five Instructions in Flight}
+\small
+\key{Assume memory at the address in \code{x5} contains the 64-bit value 42.}
+With one fetch per cycle and no delays, this is the view in cycle 5.
+\begin{center}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{cll}
+\toprule
+Stage & Instruction & Work during cycle 5 \\
+\midrule
+IF  & \code{add x10, x11, x12} & Fetch the fifth instruction. \\
+\rowcolor{lightblue} ID  & \code{add x13, x2, \#1} & Decode and read \code{x2}. \\
+EX  & \code{add x8, x9, \#4} & Add 4 to \code{x9}. \\
+MEM & \code{str x6, [x7]} & Store \code{x6} at the address in \code{x7}. \\
+\rowcolor{gold!22} WB  & \code{ldr x2, [x5]} & Write 42 to \code{x2}. \\
+\bottomrule
+\end{tabular}
+\end{center}
+Focus on ID and WB. The add reads \code{x2} and will eventually write \code{x13}. The older load is writing \code{42} this cycle. Which destination should reach the write port?
+\end{frame}
+
+\begin{frame}{What If WB Uses the Destination from ID?}
+\small Assume memory at the address in \code{x5} contains the 64-bit value 42.
+\begin{center}
+\begin{tikzpicture}[font=\small]
+\node[stage,minimum width=4.8cm,align=center] (id) at (0,1.25) {ID in cycle 5\\\code{add x13, x2, \#1}};
+\node[stage,minimum width=4.8cm,align=center,fill=gold!22] (wb) at (0,-.55) {WB in cycle 5\\\code{ldr x2, [x5]}};
+\node[kill,minimum width=3.2cm] (write) at (9,.35) {Register-file write\\\code{x13} would get 42};
+\draw[flow] (id.east) -- node[above]{Wrong destination: \code{x13}} (6.25,1.25) |- (write.west);
+\draw[flow] (wb.east) -- node[below]{Load result: 42} (6.25,-.55) -- (6.25,.35);
+\end{tikzpicture}
+\end{center}
+In a single-cycle datapath, decode and write-back belong to the same instruction. Here the wiring combines the older load's result with the younger add's destination, so it writes \code{42} to \code{x13}.
+\end{frame}
+
+\begin{frame}{The Fix: Carry the Load's Destination to WB}
+\small
+The load's decoded destination \code{x2} and write-enable advance with the load through each pipeline register.
+\begin{center}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{ll}
+\toprule
+Pipeline register & What it carries for the load \\
+\midrule
+ID/EX & Base operand, destination \code{x2}, and control settings. \\
+EX/MEM & Computed address, destination \code{x2}, and remaining controls. \\
+MEM/WB & Loaded value \code{42}, destination \code{x2}, and write-enable. \\
+\bottomrule
+\end{tabular}
+\end{center}
+In cycle 5, WB takes the value, destination, and write-enable from MEM/WB. It writes \code{42} to \code{x2}.
+\end{frame}
+
+\begin{frame}{When Can ID Read the New Value?}
+\small
+In cycle 5, the load writes \code{42} to \code{x2} in WB and the younger add reads \code{42} from \code{x2} in ID. The darker left half is the write phase. The lighter right half is the read phase.
+\begin{center}
+\begin{tikzpicture}
+\tikzset{
+  componentbody/.style={draw=black!60,line width=1.1pt,fill=white},
+  componentpin/.style={draw=black!60,line width=.9pt},
+  pinlabel/.style={font=\ttfamily\small,text=black!65,inner sep=2pt},
+  componentlabel/.style={font=\small\bfseries,text=black!65,align=center},
+  pics/regfile/.style={code={
+    \fill[registerwrite] (0,-1.5) rectangle (1.3,1.5);
+    \fill[registerread] (1.3,-1.5) rectangle (2.6,1.5);
+    \draw[navy!25] (1.3,-1.5)--(1.3,1.5);
+    \draw[componentbody,fill=none] (0,-1.5) rectangle (2.6,1.5);
+    \draw[componentpin] (.35,1.5)--(.55,1.25)--(.75,1.5);
+    \coordinate (-CLK) at (.55,2.05);
+    \coordinate (-WE3) at (1.85,2.05);
+    \draw[componentpin] (-CLK)--(.55,1.5);
+    \draw[componentpin] (-WE3)--(1.85,1.5);
+    \node[pinlabel,above] at (-CLK) {CLK};
+    \node[pinlabel,anchor=north] at (1.85,1.45) {WE3};
+    \foreach \name/\yy in {A1/1,A2/.25,A3/-.55,WD3/-1.12} {
+      \coordinate (-\name) at (-.55,\yy);
+      \draw[componentpin] (-\name)--(0,\yy);
+      \node[pinlabel,anchor=west] at (.08,\yy) {\name};
+    }
+    \foreach \name/\yy in {RD1/1,RD2/.25} {
+      \coordinate (-\name) at (3.15,\yy);
+      \draw[componentpin] (2.6,\yy)--(-\name);
+      \node[pinlabel,anchor=east] at (2.52,\yy) {\name};
+    }
+    \node[componentlabel] at (1.42,-.65) {Register\\File};
+  }}
+}
+  \pic[scale=1.05,transform shape] (rf) {regfile};
+  \node[font=\scriptsize\bfseries,anchor=north] at (.6825,-1.62) {Write};
+  \node[font=\scriptsize\bfseries,anchor=north] at (2.0475,-1.62) {Read};
+\end{tikzpicture}
+\end{center}
+\footnotesize This is our same-cycle write-before-read assumption. A split-cycle or opposite-edge register file can implement it; the AArch64 ISA does not prescribe the clock edge.
+\end{frame}
+
 \begin{frame}{Pipeline Registers Carry Data and Control}
 \begin{center}
 \small
@@ -679,18 +888,143 @@ An ALU result is available at the end of EX. A loaded value becomes available at
 \midrule
 IF/ID & Instruction word, instruction PC, valid bit. \\
 ID/EX & Operand values, source/destination register numbers, immediate, PC, EX/MEM/WB controls. \\
-EX/MEM & ALU result or address, corrected store data, destination number, MEM/WB controls. \\
+EX/MEM & ALU result or address, store data, destination number, MEM/WB controls. \\
 MEM/WB & Loaded data, ALU result, destination number, WB controls. \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 \begin{itemize}\setlength{\itemsep}{5pt}
-  \item For \code{ldr x7, [x5, \#16]}, destination number 7 must travel all the way to WB.
-  \item WB cannot use the destination field of the newer instruction currently in ID.
-  \item A valid bit or disabled write controls allows an empty slot to move safely through the pipeline.
+  \item For the same \code{ldr x2, [x5]}, ID reads \code{x5} and records destination \code{x2}. EX passes the address in \code{x5} to MEM.
+  \item MEM reads \code{42} from that address. MEM/WB carries the value and destination \code{x2} so WB writes \code{42} to the correct register.
+  \item Every boundary has a valid bit; invalid slots disable register and memory writes.
 \end{itemize}
 
+\end{frame}
+
+\begin{frame}{Sequential Fetch and Branch Target Addresses}
+\small A branch must use its own saved address, even while IF fetches a later instruction.
+\begin{center}
+\begin{tikzpicture}[font=\small]
+\node[stage,minimum width=3cm] (pc) at (0,0) {PC in IF};
+\node[stage,minimum width=3.6cm,fill=softpurple] (fd) at (4.2,0) {Saved PC in IF/ID};
+\node[stage,minimum width=3.6cm,fill=softgreen] (de) at (8.7,0) {Saved PC in ID/EX};
+\node[stage,minimum width=3cm,fill=gold!22] (inc) at (0,-1.55) {PC + 4};
+\draw[flow] (pc)--(fd);
+\draw[flow] (fd)--(de);
+\draw[flow] (pc)--(inc);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+\item Every A64 instruction in the model is 4 bytes. The sequential fetch address is \code{PC + 4}.
+\item Save the fetched instruction's own address when it leaves IF. EX uses that address to compute a direct branch target.
+\item Example: a branch at \code{0x1040} with an encoded displacement of $-4$ targets \code{0x1030} ($-16$ bytes). Its fall-through address is \code{0x1044}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pipeline the Control Signals with the Instruction}
+\small
+Once instructions overlap, several different control decisions must be active in the same cycle. Decode produces the settings once. The pipeline registers carry each setting as far as the stage that uses it.
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{cll}
+\toprule
+Used in & Examples & What the settings control \\
+\midrule
+EX & \code{ALUSrc}, \code{ALUControl} & Select an ALU input and an operation. \\
+MEM & \code{MemWrite} & Enable a store. \\
+WB & \code{MemToReg}, \code{RegWrite} & Select the result and enable a register write. \\
+\bottomrule
+\end{tabular}
+\end{center}
+A \code{str} carries its store value through EX/MEM and sets \code{MemWrite}. A \code{ldr} carries its destination to WB and sets \code{RegWrite}. An invalid slot has its register and memory writes disabled.
+\end{frame}
+
+\begin{frame}{Pipelined Datapath and Control}
+\small
+Control decode in ID produces settings for the current instruction. Pipeline registers carry those settings with its data and destination.
+\par\vspace{.05cm}{\centering
+\begin{tikzpicture}[x=1.15cm,y=.56cm,font=\scriptsize,
+ pblock/.style={draw=navy,fill=gold!22,minimum width=.13cm,minimum height=3.25cm,inner sep=0pt},
+ box/.style={draw=navy,fill=gold!22,minimum height=.8cm,align=center,inner sep=2pt},
+ calcbox/.style={draw=navy,fill=softgreen,align=center,inner sep=2pt},
+ ctlbox/.style={draw=deepblue,dashed,fill=softpurple,align=center,inner sep=2pt}]
+\node[box,minimum width=.55cm,minimum height=.55cm] (pc) at (0,0) {PC};
+\node[box,minimum width=1.2cm] (im) at (1.2,0) {Instruction\\memory};
+\node[pblock] (fd) at (2.2,0) {};
+\node[register halves,inner sep=0pt,minimum width=1.6cm,minimum height=1.05cm] (rf) at (3.3,0) {};
+\node[font=\tiny,align=center] at ($(rf.center)+(0,0.32)$) {Decode +\\register file};
+\node[font=\tiny] at ($(rf.west)!.25!(rf.east)+(0,-0.42)$) {W};
+\node[font=\tiny] at ($(rf.west)!.75!(rf.east)+(0,-0.42)$) {R};
+\node[calcbox,minimum width=1.1cm,minimum height=.4cm] (imm) at (3.05,-1.65) {Immediate};
+\node[ctlbox,minimum width=1.5cm,minimum height=.4cm] (cu) at (3.3,2.8) {Control decode};
+\node[pblock] (de) at (4.4,0) {};
+\node[calcbox,minimum width=.75cm,minimum height=1cm] (alu) at (7.55,0) {ALU};
+\node[pblock] (em) at (8.2,0) {};
+\node[box,minimum width=1.3cm,minimum height=1.05cm] (dm) at (9.25,0) {Data\\memory};
+\node[pblock] (mw) at (10.3,0) {};
+\foreach \x/\t in {2.2/{IF/ID},4.4/{ID/EX},8.2/{EX/MEM},10.3/{MEM/WB}}
+ \node[font=\scriptsize,anchor=south] at (\x,3.02) {\t};
+\foreach \x/\t in {.6/IF,3.3/ID,6.4/EX,9.25/MEM,11.25/WB}
+ \node[font=\small\bfseries,text=deepblue] at (\x,4.8) {\t};
+\draw[flow] (pc.east) -- (im.west);
+\draw[flow] (im.east) -- (fd.west);
+\draw[flow] (fd.east) -- (rf.west);
+\draw[flow] (rf.east) -- (4.4,0);
+\draw[ctrl] (rf.north) -- (cu.south);
+\draw[flow] (2.35,0) -- (2.4,0) -- (2.4,-1.65) -- (imm.west);
+\draw[flow] (imm.east) -- (4.4,-1.65);
+\foreach \x/\y in {2.4/0,8.4/0}\fill[navy] (\x,\y) circle (1.1pt);
+\draw[flow] (4.4,-1.65) -- (6.1,-1.65) -- (6.1,-.9) -- (6.3,-.9);
+\draw[draw=navy,fill=softorange,line width=.8pt] (6.3,-1.0) -- (6.3,-.3) -- (6.85,-.65) -- cycle;
+\node[font=\tiny] at (6.47,-.65) {mux};
+\node[font=\tiny,anchor=east] at (6.28,-.45) {0};
+\node[font=\tiny,anchor=east] at (6.28,-.9) {1};
+\draw[flow] (6.85,-.65) -- (6.9,-.65) -- (6.9,-.35) -- (7.175,-.35);
+\draw[flow] (alu.east) -- (8.2,0);
+\draw[flow] (8.2,0) -- (dm.west);
+
+\draw[flow] (dm.east) -- (10.3,0);
+\draw[flow] (10.3,0) -- (10.7,0) -- (10.7,.3) -- (11,.3);
+\draw[flow] (8.4,0) -- (8.4,-1.3) -- (10.3,-1.3);
+\draw[flow] (10.3,-1.3) -- (10.7,-1.3) -- (10.7,-.3) -- (11,-.3);
+\node[font=\tiny,anchor=north] at (9.25,-1.35) {ALU result};
+\draw[draw=navy,fill=softorange,line width=.8pt] (11,-.55) -- (11,.55) -- (11.65,0) -- cycle;
+\node[font=\tiny] at (11.22,0) {mux};
+\node[font=\tiny,anchor=east] at (10.98,.3) {1};
+\node[font=\tiny,anchor=east] at (10.98,-.3) {0};
+\draw[flow] (11.65,0) -- (11.85,0) -- (11.85,-3.35) -- (2.4,-3.35) -- (2.4,-.45) -- (2.55,-.45);
+\node[font=\scriptsize,fill=white,inner sep=1pt] at (9.0,-3.35) {WB value};
+% Controls and the destination tag are an annotated bundle, not a single bit.
+\draw[ctrl] (cu.east) -- (4.4,2.8) -- (8.2,2.8) -- (10.3,2.8) -- (10.55,2.8);
+\node[font=\tiny,anchor=north,fill=white,inner sep=.5pt] at (5.9,2.72) {controls / destination};
+\draw[ctrl] (4.65,2.8) -- (4.65,-1.25) -- (6.55,-1.25) -- (6.55,-.84);
+\node[font=\tiny,fill=white,inner sep=.5pt] at (6.55,-1.45) {ALUSrc};
+\draw[ctrl,-{Stealth[length=1mm]}] (6.95,2.8) -- (6.95,1.35) -- (7.55,1.35) -- (alu.north);
+\node[font=\tiny,fill=white,inner sep=.5pt] at (7.55,1.23) {ALUControl};
+\draw[ctrl] (9.25,2.8) -- (dm.north);
+\node[font=\tiny,fill=white,inner sep=.5pt,align=center] at (9.25,1.65) {MemWrite};
+\draw[ctrl] (10.55,2.8) -- (11.25,2.8) -- (11.25,.34);
+\node[font=\tiny,fill=white,inner sep=.5pt] at (11.25,1.8) {MemToReg};
+\draw[ctrl] (10.55,2.8) -- (10.55,-3.8) -- (3.9,-3.8) -- (3.9,-.94);
+\node[font=\scriptsize,fill=white,inner sep=1pt] at (7.25,-3.8) {WB destination + RegWrite};
+\node[calcbox,minimum width=.7cm,minimum height=.35cm] (inc) at (1.15,1.8) {$+4$};
+\draw[flow] (.4,0) -- (.5,0) -- (.5,1.8) -- (inc.west);
+\fill[navy] (.5,0) circle (1.1pt);
+
+
+\draw[flow] (inc.east) -- (1.8,1.8) -- (1.8,2.45) -- (-.5,2.45) -- (-.5,.65) -- (0,.65) -- (pc.north);
+\draw[flow] (4.4,.55) -- (6.8,.55) -- (6.8,.35) -- (7.175,.35);
+\draw[flow] (4.4,-.65) -- (6.3,-.65);
+\fill[navy] (5.95,-.65) circle (1.1pt);
+\draw[flow] (5.95,-.65) -- (5.95,-2.1) -- (8.2,-2.1);
+\draw[flow] (8.2,-2.1) -- (9.25,-2.1) -- (dm.south);
+\node[font=\tiny,anchor=south] at (7,-2.1) {store data};
+\node[font=\tiny,anchor=south] at (5.5,.6) {Rn value};
+\node[font=\tiny,anchor=south] at (5.5,-.6) {Rm/Rt value};
+
+\end{tikzpicture}\par}\vspace{.05cm}
+\footnotesize \code{ALUSrc}: 0 = register value, 1 = immediate. \code{MemToReg}: 0 = ALU result, 1 = load data. Controls and the destination number travel with the instruction.
 \end{frame}
 
 \begin{frame}{Worked Load and Store: The Same Address Path}
@@ -723,37 +1057,65 @@ Treat the two examples independently. The unsigned-offset encoding has \code{imm
 
 \sectiondivider{PART 3}{Hazards, Forwarding, and Stalls}
 
+\begin{frame}{Pipeline Hazards}
+\begin{itemize}\setlength{\itemsep}{8pt}
+\item A \key{pipeline hazard} prevents normal progress: needed data, a hardware resource, or the correct next instruction address may be unavailable.
+\item A \key{stall} holds an instruction in its stage for an extra cycle. The clock keeps running; older instructions may still advance.
+\item A \key{bubble} is an empty, invalid slot. One can arise when an instruction is held back while older work moves out of the next stage.
+\item The stalled instruction \key{stays put}; the bubble \key{moves forward} with register and memory writes disabled. No extra instruction is fetched.
+\item We first examine hardware conflicts and register dependencies, then how to wait or forward a result. Branch recovery follows in the next section.
+\end{itemize}
+\end{frame}
+
 \begin{frame}{Three Classes of Pipeline Hazard}
-\begin{center}
+\par\vspace{.10cm}{\centering
 \small
-\renewcommand{\arraystretch}{1.28}
+\renewcommand{\arraystretch}{1.15}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
 \setlength{\tabcolsep}{5pt}
 \rowcolors{2}{softgray}{white}
-\begin{tabular}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{6.3cm}>{\raggedright\arraybackslash}p{4.2cm}}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{6.4cm}>{\raggedright\arraybackslash}p{4.2cm}}
 \toprule
 \rowcolor{white}
-\textbf{Hazard} & \textbf{What prevents normal progress?} & \textbf{Example} \\
+\textbf{Class} & \textbf{Problem} & \textbf{This pipeline} \\
 \midrule
-Structural & Two stages need the same hardware resource at once. & IF and MEM compete for one memory port. \\
-Data & A consumer needs a result that an older instruction has not yet supplied. & \code{add} produces the operand of a following \code{sub}. \\
-Control & The correct next PC is not yet known. & \code{cbz} may redirect instruction fetch. \\
+Structural & IF fetch and MEM load/store compete if they share one memory port. & Separate ports avoid this conflict. \\
+Data & An instruction needs a value an older instruction has not yet supplied. & Requires forwarding or a stall. \\
+Control & Fetching continues before the correct next instruction address is known. & Discard younger work on a wrong prediction. \\
 \bottomrule
 \end{tabular}
-\end{center}
+\par}\vspace{.12cm}
 
+\small
+\key{Register dependence types:}
+\begin{itemize}\setlength{\itemsep}{4pt}
+\item \key{Read after write (RAW):} a later instruction needs an earlier result.
+\item \key{Write after read (WAR):} a later write must not overtake an earlier read.
+\item \key{Write after write (WAW):} writes to the same register must retain program order.
+\end{itemize}
+WAR and WAW hazards cannot arise here: all reads occur in ID and all writes in WB, in program order. We develop RAW hazards next.
+\end{frame}
+
+\begin{frame}{A Structural Hazard: One Memory Port}
 \begin{center}
-\begin{tikzpicture}[font=\small,node distance=1.0cm]
-\node[logic,minimum width=2.2cm] (f) {IF request};
-\node[state,right=of f,minimum width=3.0cm] (mem) {one memory port};
-\node[logic,right=of mem,minimum width=2.2cm] (m) {MEM request};
-\draw[flow] (f)--(mem);\draw[flow] (m)--(mem);
+\begin{tikzpicture}[font=\small]
+\node[stage,minimum width=4cm] (if) at (0,.8) {IF needs an instruction};
+\node[stage,minimum width=4cm,fill=softorange] (mem) at (0,-1) {MEM needs load data};
+\node[kill,minimum width=4.1cm] (port) at (8,-.1) {Single memory port\\one access per cycle};
+\draw[flow] (if.east) -- (port.north west);
+\draw[flow] (mem.east) -- (port.south west);
 \end{tikzpicture}
 \end{center}
-Separate instruction and data access ports avoid this conflict; both access the same program address space.
-
+\begin{itemize}
+\item With one shared port, IF and MEM can request it in the same cycle.
+\item One way to handle the conflict is to let the older load use the port and defer fetch.
+\item The remaining diagrams assume separate instruction and data access ports, so this conflict does not add a stall.
+\end{itemize}
 \end{frame}
 
 \begin{frame}{RAW Dependence: Waiting for a Register Result}
+\small The \code{sub} needs the new \code{x7} produced by \code{add}. Assume it can obtain that value only by reading the register file.
 \begin{block}{A read-after-write (RAW) dependence}
 \ttfamily\small
 \begin{tabular}{@{}l@{}}
@@ -761,7 +1123,8 @@ add x7, x5, x6 \\
 sub x8, x7, x9
 \end{tabular}
 \end{block}
-\begin{center}\begin{tikzpicture}[x=0.83cm,y=0.70cm]
+\small\key{Stall:} keep \code{sub} in ID for extra cycles while \code{add} advances. \code{ID*} marks a hold at the next edge.
+\par\vspace{.05cm}{\centering\begin{tikzpicture}[x=0.83cm,y=0.65cm]
 \node[anchor=east,font=\small\ttfamily\bfseries] at (0,0) {Cycle};
 \node[font=\small\ttfamily] at (1,0) {1};
 \node[font=\small\ttfamily] at (2,0) {2};
@@ -787,55 +1150,205 @@ sub x8, x7, x9
 \node[tcell,fill=gold!22] (r2c8) at (8,-2) {WB};
 
 
-\end{tikzpicture}\end{center}
-\begin{itemize}\setlength{\itemsep}{5pt}
-  \item Without forwarding, \code{sub} must wait for \code{add} to write \code{x7}.
-  \item WB writes before ID reads in cycle 5, so the consumer reaches EX in cycle 6: two stall cycles.
-  \item \code{ID*} marks an instruction held in ID. The dependency is on a value, not just adjacent instructions.
+\end{tikzpicture}\par}\vspace{.05cm}
+\begin{itemize}\setlength{\itemsep}{4pt}
+\item \code{add} writes \code{x7} in WB in cycle 5; \code{sub} reads it that cycle and enters EX in cycle 6: \key{two stall cycles}.
 \end{itemize}
 
 \end{frame}
 
 \begin{frame}{Forwarding an ALU Result}
+\small
+The previous \code{sub} waited for WB, although the \code{add} result was ready after EX. \key{Forwarding} sends that ready value directly to the instruction that needs it.
+\par\vspace{.08cm}\code{Rn}/\code{Rm} select the first/second arithmetic sources; \code{Rt} selects a transferred or tested register.
+\vspace{.14cm}
+\begin{columns}[T,onlytextwidth]
+\column{.48\textwidth}
+\begin{block}{Use by the next instruction}
+\ttfamily\small
+\begin{tabular}{@{}l@{}}
+add x7, x5, x6 \\
+sub x8, x7, x9
+\end{tabular}
 
-\code{add x7, x5, x6} \qquad followed by \qquad \code{sub x8, x7, x9}
+\end{block}
+\small The \code{add} finishes EX in cycle 3. In cycle 4, its value is in EX/MEM and feeds \code{sub}\textquotesingle s \code{Rn} operand (\code{x7}) in EX. No stall.
+\column{.48\textwidth}
+\begin{block}{One intervening instruction}
+\ttfamily\small
+\begin{tabular}{@{}l@{}}
+add x7, x5, x6 \\
+sub x10, x11, x12 \\
+add x8, x9, x7
+\end{tabular}
+
+\end{block}
+\small In cycle 5, the first result is in MEM/WB and feeds the final \code{add}\textquotesingle s \code{Rm} operand (\code{x7}) in EX. No stall.
+\end{columns}
+\vspace{.2cm}
+\begin{itemize}\setlength{\itemsep}{5pt}
+\item An ALU result is ready after EX. A load\textquotesingle s effective address is \key{not} its loaded data.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The Hazard Unit}
+\small
+The \key{hazard unit} is combinational (memoryless) logic that selects forwarding, stalls, and flushes. A \key{flush} invalidates an instruction slot, usually by clearing its valid bit; the stored data bits need not be erased.
 \begin{center}
-\begin{tikzpicture}[font=\small,scale=.94,transform shape]
-\node[state,minimum width=2.5cm] (id) at (0,0) {ID/EX\\saved operands};
-\draw[draw=navy,line width=.8pt,fill=softorange]
-  (2.7,-.85) -- (2.7,.85) -- (4,0) -- cycle;
-\node[font=\scriptsize] at (3.1,0) {mux};
-\node[font=\scriptsize,anchor=north] at (3.1,-.97) {operand selection};
-\node[logic,minimum width=2.3cm] (alu) at (5.8,0) {EX ALU};
-\node[state,minimum width=2.7cm] (em) at (9.2,0) {EX/MEM\\ALU result};
-\node[state,minimum width=2.7cm] (mw) at (9.2,-1.8) {MEM/WB\\WB value};
-\draw[flow] (id.east) -- (2.7,0);
-\draw[flow] (4,0) -- (alu.west);
-\draw[flow] (alu.east) -- (em.west);
-\draw[bypass] (em.north) -- (9.2,1.12) -- (2.1,1.12) -- (2.1,.55) -- (2.7,.55);
-\node[font=\footnotesize,anchor=south] at (5.9,1.22) {newest available ALU result};
-\draw[bypass] (mw.west) -- (2.1,-1.8) -- (2.1,-.55) -- (2.7,-.55);
-\node[font=\footnotesize,anchor=north] at (5.8,-1.95) {older result or loaded value};
+\begin{tikzpicture}[font=\small]
+\node[unit,minimum width=4.0cm,text width=3.8cm] (in) at (0,0) {Used source numbers:\\ID and EX stages;\\producer destinations;\\valid/write/load controls};
+\node[draw=deepblue,dashed,fill=softpurple,minimum width=3.0cm,minimum height=1.2cm,align=center] (hu) at (4.5,0) {\textbf{Hazard unit}\\compare, prioritise, act};
+\node[unit,minimum width=3.8cm,text width=3.6cm] (out) at (9.0,0) {ForwardA / ForwardB\\StallF / StallD\\FlushD / FlushE};
+\draw[flow] (in)--(hu);\draw[ctrl] (hu)--(out);
 \end{tikzpicture}
 \end{center}
+\par\vspace{.10cm}{\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\setlength{\tabcolsep}{5pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}p{8.8cm}}
+\toprule
+\rowcolor{white}
+\textbf{Control names} & \textbf{Meaning in this datapath} \\
+\midrule
+\code{ForwardA}, \code{ForwardB} & Choose the \code{Rn} path and the second-source path (\code{Rm}/\code{Rt}) separately. \\
+\code{StallF}, \code{StallD} & Hold the PC and IF/ID register respectively. \\
+\code{FlushD}, \code{FlushE} & Invalidate the incoming IF/ID or ID/EX slot respectively. \\
+\bottomrule
+\end{tabular}
+\par}\vspace{.12cm}
 
-\begin{itemize}\setlength{\itemsep}{5pt}
-  \item \code{add} ends EX in cycle 3. EX/MEM supplies the result to \code{sub} in EX in cycle 4: no stall.
-  \item Match valid register writes to source operands. If two results match, select the newest one.
-  \item Never forward a load\textquotesingle s address as loaded data.
-\end{itemize}
+\footnotesize The invalid slot advances as a bubble with writes disabled; MEM and WB need no further flush signals. \code{FlushE} clears the incoming slot; an older instruction already in EX still advances.
+\end{frame}
 
+\begin{frame}{Two Operand Forwarding Paths}
+\small Forwarding feeds EX directly, bypassing an older register value saved in ID/EX.
+\par\vspace{.06cm}{\centering
+\begin{adjustbox}{max width=\textwidth}
+\begin{tikzpicture}[x=1cm,y=.55cm,font=\scriptsize]
+% Saved inputs: each wire starts on the physical border of ID/EX.
+\node[state,minimum width=2.1cm,minimum height=2.55cm,inner sep=0pt] (id) at (0,0) {};
+\node[font=\small\bfseries] at (0,1.5) {ID/EX};
+\node[font=\footnotesize] at (0,.7) {Rn value};
+\node[font=\footnotesize] at (0,-.55) {Rm/Rt value};
+\node[font=\footnotesize] at (0,-1.4) {immediate};
+\coordinate (rnOut) at (id.east |- 0,.7);
+\coordinate (rmOut) at (id.east |- 0,-.55);
+\coordinate (immOut) at (id.east |- 0,-1.4);
+% Two three-input forwarding muxes.
+\foreach \y in {.7,-.55}{
+ \draw[draw=navy,fill=softorange,line width=.8pt] (2.1,\y-.5) -- (2.1,\y+.5) -- (3.2,\y) -- cycle;
+ \node at (2.42,\y) {mux};}
+\draw[flow] (rnOut) -- (2.1,.7);
+\draw[flow] (rmOut) -- (2.1,-.55);
+\draw[draw=navy,fill=softorange,line width=.8pt] (4.1,-1.15) -- (4.1,-.05) -- (5.15,-.6) -- cycle;
+\node at (4.4,-.6) {mux};
+\node[above] at (4.45,.03) {ALUSrc};
+\draw[ctrl] (4.45,0) -- (4.45,-.233);
+\node[logic,minimum width=1.3cm,minimum height=1.25cm,font=\small] (alu) at (6.4,.35) {ALU};
+\draw[flow] (3.2,.7) -- (5.35,.7) -- (5.35,.90) -- (alu.west |- 5.35,.90);
+\draw[flow] (3.2,-.55) -- (3.75,-.55) -- (3.75,-.30) -- (4.1,-.30);
+\draw[flow] (immOut) -- (3.75,-1.4) -- (3.75,-.90) -- (4.1,-.90);
+\draw[flow] (5.15,-.6) -- (5.35,-.6) -- (5.35,-.20) -- (alu.west |- 5.35,-.20);
+% One EX/MEM storage block with separate fields and distinct input/output ports.
+\node[state,minimum width=2.1cm,minimum height=2.5cm,inner sep=0pt] (em) at (9.2,.05) {};
+\node[font=\small\bfseries] at (9.2,1.45) {EX/MEM};
+\node[align=center,font=\footnotesize] at (9.2,.35) {ALU result\\or address};
+\node[align=center,font=\footnotesize] at (9.2,-1.2) {\code{str}: store\\value (\code{Rt})};
+\draw[navy!40] (em.west |- 0,-.45) -- (em.east |- 0,-.45);
+\draw[navy,line width=.7pt] ($(em.north west)+(.18,0)$) -- ($(em.north west)+(.28,-.12)$) -- ($(em.north west)+(.38,0)$);
+\coordinate (aluIn) at (em.west |- 0,.35);
+\coordinate (aluOut) at (em.east |- 0,.35);
+\coordinate (storeIn) at (em.west |- 0,-1.2);
+\coordinate (storeOut) at (em.east |- 0,-1.2);
+\draw[flow] (alu.east) -- (aluIn);
+% Forward only a ready ALU value held at the register output, not the current ALU output.
+\draw[bypass] (aluOut) -- (10.75,.35) -- (10.75,3.1) -- (1.55,3.1) -- (1.55,1.03) -- (2.1,1.03);
+\draw[bypass] (1.8,3.1) -- (1.8,-.22) -- (2.1,-.22);
+\node[anchor=north,fill=white,inner sep=.7pt] at (6.0,3.0) {EX/MEM: ready ALU result};
+% A writeback source is shown separately; its selection logic is outside EX.
+\node[unit,fill=lightblue,minimum width=2.8cm,minimum height=.65cm,align=center,font=\scriptsize] (wb) at (7.9,4.1) {WB-selected result\\from MEM/WB};
+\draw[bypass] (wb.west) -- (1.15,4.1) -- (1.15,.37) -- (2.1,.37);
+\draw[bypass] (1.35,4.1) -- (1.35,-.88) -- (2.1,-.88);
+% The forwarded Rt has different consumers for different instruction classes.
+\draw[flow] (3.45,-.55) -- (3.45,-2.0) -- (7.65,-2.0) -- (7.65,-1.2) -- (storeIn);
+\node[anchor=south,fill=white,inner sep=.7pt] at (6.1,-1.8) {\code{str}: store value (\code{Rt})};
+\draw[flow] (storeOut) -- (11.0,-1.2);
+\node[anchor=west,align=left] at (11.05,-1.2) {\code{str}: write\\memory in MEM};
+\node[logic,minimum width=2.8cm,minimum height=.75cm,font=\scriptsize] (test) at (6.6,-3.8) {\code{cbz}/\code{cbnz} (EX)\\compare \code{Rt} with zero};
+\draw[flow] (4.6,-2.0) -- (4.6,-3.8) -- (test.west);
+\node[draw=deepblue,dashed,fill=softpurple,text width=2.45cm,minimum width=2.7cm,minimum height=.75cm,inner sep=2pt,align=center,font=\scriptsize] (branchcu) at (10.2,-3.8) {Control unit (EX)\\decoded branch type};
+\draw[ctrl] (test.east) -- (branchcu.west);
+\draw[ctrl] (branchcu.east) -- (12.15,-3.8);
+\node[anchor=west,align=left] at (12.20,-3.8) {take\\branch?};
+\foreach \x/\y in {1.8/3.1,1.35/4.1,3.45/-.55,4.6/-2.0}
+ \fill[navy] (\x,\y) circle (1.15pt);
+% ForwardA/ForwardB remain the named hardware controls.
+\node[draw=deepblue,dashed,fill=softpurple,minimum width=3.0cm,minimum height=.5cm] (hu) at (2.45,-3.6) {Hazard unit};
+\draw[ctrl] (hu.west) -- (-1.4,-3.6) -- (-1.4,2.7) -- (2.6,2.7) -- (2.6,.973);
+\node[fill=white,inner sep=.5pt] at (2.6,2.3) {ForwardA: Rn path};
+\draw[ctrl] (hu.north) -- (2.45,-2.2) -- (2.6,-2.2) -- (2.6,-.823);
+\node[anchor=east,fill=white,inner sep=.5pt] at (2.25,-2.8) {ForwardB: Rm/Rt path};
+\end{tikzpicture}
+\end{adjustbox}\par}\vspace{.05cm}
+\footnotesize
+At the edge, EX/MEM captures the ALU result/address and, for \code{str}, the separate store value.
+Forwarding feeds EX directly; ID/EX is not overwritten. For \code{cbz}/\code{cbnz}, the zero-test result feeds the control unit, which decides whether to take the branch.
+\end{frame}
+
+\begin{frame}{Forwarding Decisions and Priority}
+\small
+Which older instruction supplies the required value? Check \key{each source register separately}: \code{Rn}/\code{Rm} for register \code{add/sub}, \code{Rn}/\code{Rt} for \code{str}. Compare only valid register-writing instructions.
+\par\vspace{.10cm}{\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\setlength{\tabcolsep}{5pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{8.9cm}>{\raggedright\arraybackslash}p{3.9cm}}
+\toprule
+\rowcolor{white}
+\textbf{Condition, in priority order} & \textbf{Selected operand} \\
+\midrule
+The newest matching writer is in MEM and its ALU result is ready. & EX/MEM value \\
+No newer writer in MEM matches; a matching writer is in WB. & MEM/WB selected value \\
+No writer in MEM or WB matches the source register. & Saved ID/EX value \\
+\bottomrule
+\end{tabular}
+\par}\vspace{.12cm}
+
+\begin{columns}[T,onlytextwidth]
+\column{.44\textwidth}
+\begin{block}{Two writes to the same register}
+\ttfamily\small
+\begin{tabular}{@{}l@{}}
+add x7, x1, x2 \\
+sub x7, x3, x4 \\
+add x8, x7, x5
+\end{tabular}
+
+\end{block}
+\column{.53\textwidth}
+\small When the final \code{add} reaches EX, both older instructions match \code{x7}. Select the newer \code{sub} result in EX/MEM, ahead of the older \code{add} result in MEM/WB.
+\par\vspace{.12cm}
+If the newer writer is a load whose data is not ready, wait. An older value or the load\textquotesingle s address would be wrong.
+\end{columns}
 \end{frame}
 
 \begin{frame}{The Load-Use Hazard: One Cycle Too Soon}
-\begin{block}{An immediate consumer of a loaded value}
+\small Cycle 4 shows both effects of the delay: \code{add} stalls in ID, leaving an empty EX slot.
+\begin{block}{Next instruction uses the loaded value}
 \ttfamily\small
 \begin{tabular}{@{}l@{}}
-ldr x7, [x5] \\
-add x8, x7, x9
+ldr x2, [x5] \\
+add x8, x2, x9
 \end{tabular}
 \end{block}
-\vspace{-0.12cm}\begin{center}\begin{tikzpicture}[x=0.83cm,y=0.70cm]
+\vspace{-0.12cm}{\centering\begin{tikzpicture}[x=0.83cm,y=0.60cm]
 \node[anchor=east,font=\small\ttfamily\bfseries] at (0,0) {Cycle};
 \node[font=\small\ttfamily] at (1,0) {1};
 \node[font=\small\ttfamily] at (2,0) {2};
@@ -850,63 +1363,96 @@ add x8, x7, x9
 \node[tcell,fill=softgreen] (r1c3) at (3,-1) {EX};
 \node[tcell,fill=softorange] (r1c4) at (4,-1) {MEM};
 \node[tcell,fill=gold!22] (r1c5) at (5,-1) {WB};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-2) {\code{add}};
-\node[tcell,fill=lightblue] (r2c2) at (2,-2) {IF};
-\node[tcell,fill=red!12] (r2c3) at (3,-2) {ID*};
-\node[tcell,fill=softpurple] (r2c4) at (4,-2) {ID};
-\node[tcell,fill=softgreen] (r2c5) at (5,-2) {EX};
-\node[tcell,fill=softorange] (r2c6) at (6,-2) {MEM};
-\node[tcell,fill=gold!22] (r2c7) at (7,-2) {WB};
-\node[anchor=east,font=\small\ttfamily,align=right] at (0,-3) {bubble};
-\node[tcell,fill=softgray] (r3c4) at (4,-3) {B};
-\node[tcell,fill=softgray] (r3c5) at (5,-3) {B};
-\node[tcell,fill=softgray] (r3c6) at (6,-3) {B};
-\draw[bypass] (r1c5.south) -- (r2c5.north);
+\node[anchor=east,font=\small\ttfamily,align=right] at (0,-2.55) {\code{add}};
+\node[tcell,fill=lightblue] (r2c2) at (2,-2.55) {IF};
+\node[tcell,fill=red!12] (r2c3) at (3,-2.55) {ID*};
+\node[tcell,fill=softpurple] (r2c4) at (4,-2.55) {ID};
+\node[tcell,fill=softgreen] (r2c5) at (5,-2.55) {EX};
+\node[tcell,fill=softorange] (r2c6) at (6,-2.55) {MEM};
+\node[tcell,fill=gold!22] (r2c7) at (7,-2.55) {WB};
+\node[anchor=east,font=\small\ttfamily,align=right] at (0,-3.65) {bubble};
+\node[tcell,fill=softgray] (r3c4) at (4,-3.65) {EX};
+\node[tcell,fill=softgray] (r3c5) at (5,-3.65) {MEM};
+\node[tcell,fill=softgray] (r3c6) at (6,-3.65) {WB};
+\draw[bypass,-{Stealth[length=2.5mm,width=1.8mm]}] (r1c5.south) -- (r2c5.north);
 
-\end{tikzpicture}\end{center}
-\begin{itemize}\setlength{\itemsep}{5pt}
-  \item The load produces data at the end of cycle 4. The consumer cannot use it at the start of EX in that same cycle.
-  \item Hold the consumer for one cycle, then forward from MEM/WB to EX in cycle 5.
-  \item \code{B} = an inactive slot, with no register or memory write.
+\end{tikzpicture}\par}\vspace{-.08cm}
+\setbeamerfont{itemize/enumerate body}{size=\small}
+\begin{itemize}\setlength{\itemsep}{2pt}
+\item Hold \code{add} in ID and clear ID/EX at the end of cycle 3: EX contains a \key{bubble in cycle 4} while the load accesses memory.
+\item The load\textquotesingle s data is ready after cycle 4. \code{add} uses MEM/WB forwarding in cycle 5; the bubble moves through MEM (5) and WB (6), with writes disabled.
 \end{itemize}
 
+\end{frame}
+
+\begin{frame}{Load-Use Detection and Stall Signals}
+\small
+Hardware must hold the dependent instruction while the older load advances.
+\par\vspace{.15cm}\key{Detection rule:} assert \code{LoadUse} when EX holds a valid load that writes a register, and its destination matches \key{a source actually read by the ID instruction}.
+
+\par\vspace{.10cm}{\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\setlength{\tabcolsep}{5pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{6.3cm}}
+\toprule
+\rowcolor{white}
+\textbf{Signal} & \textbf{State element} & \textbf{Action when LoadUse = 1} \\
+\midrule
+\code{StallF = 1} & PC & Hold the current fetch address. \\
+\code{StallD = 1} & IF/ID & Keep the waiting instruction. \\
+\code{FlushE = 1} & ID/EX & Insert an invalid slot: a bubble. \\
+\bottomrule
+\end{tabular}
+\par}\vspace{.12cm}
+
+\begin{itemize}\setlength{\itemsep}{5pt}
+\item PC and IF/ID hold. EX/MEM takes the older load; ID/EX is cleared so the next EX slot is empty. The dependent instruction stalls while the bubble advances.
+\item Include actual reads: \code{Rn} for \code{ldr}; \code{Rn}/\code{Rt} for \code{str}; \code{Rt} for \code{cbz}/\code{cbnz}. Immediate bits are not register sources.
+\end{itemize}
+\footnotesize Store data is captured in EX here, so a store of the just-loaded value also needs one stall. The next slide considers an optional scheduling alternative.
 \end{frame}
 
 \begin{frame}{Stall Control and Instruction Scheduling}
-
+\small If suitable independent work exists, a \key{programmer or compiler} can reorder the code before execution to avoid this stall.
+\vspace{.12cm}
 \begin{columns}[T,onlytextwidth]
 \column{.48\textwidth}
-\begin{block}{Hardware Response to Load-Use}
-\begin{enumerate}\setlength{\itemsep}{6pt}
-\item Hold the PC and IF/ID register.
-\item Insert an invalid slot into ID/EX.
-\item Let the older load advance normally.
-\end{enumerate}
-\end{block}
-\column{.48\textwidth}
-\begin{block}{Independent work fills the gap}
-\ttfamily\small
+\begin{block}{Original order: one stall}
+{\ttfamily\small
 \begin{tabular}{@{}l@{}}
-ldr x7, [x5] \\
-add x10, x11, x12 \\
-add x8, x7, x9
-\end{tabular}
+ldr x2, [x5] \\
+add x8, x2, x9 \\
+add x10, x11, x12
+\end{tabular}}
 \end{block}
-
+\small The dependent \code{add} needs \code{x2} too soon: one stall.
+\column{.48\textwidth}
+\begin{block}{One possible reordered version}
+{\ttfamily\small
+\begin{tabular}{@{}l@{}}
+ldr x2, [x5] \\
+add x10, x11, x12 \\
+add x8, x2, x9
+\end{tabular}}
+\end{block}
+\small The independent \code{add x10} now separates the load from its use.
 \end{columns}
 \vspace{.18cm}
-
 \begin{itemize}\setlength{\itemsep}{6pt}
-  \item In the reordered sequence, the load reaches MEM in cycle 4 and the dependent \code{add} reaches EX in cycle 5. Forwarding supplies the value without a stall.
-  \item Reordering must preserve all register and memory dependencies and other observable effects.
-  \item Our model obtains store data in EX, with no special late MEM bypass. A load immediately followed by a store of that loaded value therefore also needs one stall.
+\item Reordered timing: in cycle 4, the load uses MEM and \code{add x10} uses EX. In cycle 5, \code{add x8} receives the MEM/WB value in EX.
+\item Execution remains in \key{program order}. Moving an instruction must preserve program behaviour.
+\item Without suitable independent work, the hardware stall remains necessary.
 \end{itemize}
-
 \end{frame}
 
-\sectiondivider{PART 4}{Control Flow and Pipeline Performance}
+\sectiondivider{PART 4}{Control Flow and Branch Prediction}
 
 \begin{frame}{AArch64 Branch Operands and Condition Flags}
+\small
 
 \begin{columns}[T,onlytextwidth]
 \column{.48\textwidth}
@@ -920,7 +1466,7 @@ cbnz x7, .Lnonzero
 
 \begin{itemize}\setlength{\itemsep}{6pt}
   \item Test the value of \code{x7} directly.
-  \item Do not read or update NZCV.
+  \item Do not read or update condition flags.
   \item The test operand may need forwarding or a load-use stall.
 \end{itemize}
 
@@ -934,7 +1480,8 @@ b.eq .Lequal
 \end{block}
 
 \begin{itemize}\setlength{\itemsep}{6pt}
-  \item \code{cmp} updates NZCV; \code{b.eq} tests Z.
+  \item NZCV: negative, zero, carry, overflow.
+\item \code{cmp} updates NZCV; \code{b.eq} tests Z.
   \item \code{cmp} is an alias of \code{subs} with a zero-register destination.
   \item Extending the datapath for this pair requires flag dependence handling.
 \end{itemize}
@@ -944,6 +1491,24 @@ b.eq .Lequal
 Use the branch instruction\textquotesingle s saved PC for the target. For \code{cbz}/\code{cbnz}, the signed encoded displacement is multiplied by 4.
 \note{Arm A64 ISA Guide: compare-and-branch and condition flags. Arm CMP (immediate) instruction reference: alias of SUBS. Timing diagrams use CBZ/CBNZ; NZCV forwarding is an extension.}
 
+\end{frame}
+
+\begin{frame}{A Branch Creates a Next-PC Decision}
+\small
+Imagine \code{b .Ltarget} was fetched in cycle 1. In this model it computes its target in EX during cycle 3.
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{clll}
+\toprule
+Cycle & 1 & 2 & 3 \\
+\midrule
+Branch stage & IF & ID & EX (target ready) \\
+If fetch waits & Fetch branch & Wait & Wait \\
+If fetch predicts sequentially & Fetch branch & Fetch next & Fetch second successor \\
+\bottomrule
+\end{tabular}
+\end{center}
+Target fetch can start in cycle 4. Waiting spends two fetch slots on no instruction. Sequential prediction fills them with work that must be discarded when this branch redirects fetch. For a conditional branch that falls through, sequential prediction can use both slots.
 \end{frame}
 
 \begin{frame}{A Taken Branch Flushes Younger Instructions}
@@ -987,7 +1552,304 @@ Use the branch instruction\textquotesingle s saved PC for the target. For \code{
 \note{Control-hazard model: predict not taken, EX resolution. Penalty depends on the implementation.}
 \end{frame}
 
+\begin{frame}{Branch Resolution and Flush Controls}
+\small
+We \key{predict not taken}: fetch \code{PC+4} before resolution. In EX, \code{b} is always taken; \code{cbz}/\code{cbnz} test their forwarded register operand.
+\par\vspace{.10cm}{\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\setlength{\tabcolsep}{5pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{4.5cm}>{\raggedright\arraybackslash}p{5.2cm}}
+\toprule
+\rowcolor{white}
+\textbf{EX decision} & \textbf{Next PC} & \textbf{Younger pipeline slots} \\
+\midrule
+Not taken & Sequential fetch continues. & Advance IF/ID and ID/EX. \\
+Taken & Saved branch PC + signed, scaled displacement. & Clear IF/ID and ID/EX. \\
+\bottomrule
+\end{tabular}
+\par}\vspace{.12cm}
 
+\begin{itemize}\setlength{\itemsep}{6pt}
+\item EX branch control sets \code{BranchTaken=1} when the branch is taken. Here, \code{PCSrc = BranchTaken}; a taken branch asserts \code{FlushD} and \code{FlushE}.
+\item At that edge, the instructions in IF and ID are discarded. \code{FlushE} kills the younger instruction entering EX, \key{not the branch already resolving there}.
+\item Invalid slots advance through MEM and WB with writes disabled. Older instructions there complete normally; no \code{FlushM} or \code{FlushW} is needed for this branch.
+\end{itemize}
+\footnotesize This control table implements static predict-not-taken.
+\end{frame}
+
+\begin{frame}{Branch Prediction: Direction and Target}
+\small This extends the earlier datapath with a branch predictor and a branch target buffer in IF, so fetch can proceed before EX resolves the branch.
+\begin{itemize}\setlength{\itemsep}{6pt}
+\item \key{Direction predictor}: uses branch history to guess taken or not taken. Not taken selects \code{PC + 4}; direction does not mean forward or backward.
+\item \key{Branch target buffer (BTB)}: remembers branch targets. Use the branch instruction's address to look up its target, for example \code{0x100} $\rightarrow$ \code{0x080}.
+\item \key{EX verifies the prediction}: execute the branch using its actual operands and calculate its target. Compare the actual next PC with the prediction carried with the branch.
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[font=\small]
+\node[stage,minimum width=4.0cm] (pred) at (0,0) {IF: predict outcome\\look up target in BTB};
+\node[stage,minimum width=4.0cm,fill=softgreen] (check) at (4.9,0) {EX: determine actual\\outcome and target};
+\node[stage,minimum width=3.5cm,fill=softorange] (fix) at (9.65,0) {Compare next PCs\\correct if different};
+\draw[flow] (pred)--(check);
+\draw[flow] (check)--(fix);
+\end{tikzpicture}
+\end{center}
+\footnotesize A wrong prediction redirects fetch and flushes wrong-path instructions. Prediction does not replace executing the branch.
+\end{frame}
+
+\begin{frame}{BTB Example: Choosing the Next Fetch Address}
+\small The \key{branch target buffer (BTB)} remembers branch addresses and their targets. The current fetch PC looks up a matching valid entry; \code{valid=1} means the entry can be used.
+\par\vspace{.08cm}{\centering
+\begin{tikzpicture}[font=\small]
+\node[stage,minimum width=2.1cm,minimum height=1.0cm] (pc) at (0,.075) {Fetch PC\\\code{0x100}};
+\node[font=\small\bfseries] at (4.7,1.42) {Branch target buffer};
+\fill[softgray] (2.4,.4) rectangle (7.0,1.05);
+\fill[gold!22] (2.4,-.25) rectangle (7.0,.4);
+\fill[softgray] (2.4,-1.55) rectangle (7.0,-.9);
+\draw[navy,line width=.8pt] (2.4,-1.55) rectangle (7.0,1.05);
+\foreach \y in {.4,-.25,-.9} \draw[navy!40] (2.4,\y)--(7.0,\y);
+\foreach \x in {3.2,5.1} \draw[navy!40] (\x,-1.55)--(\x,1.05);
+\node[font=\footnotesize\bfseries] at (2.8,.725) {Valid};
+\node[font=\footnotesize\bfseries] at (4.15,.725) {Branch PC};
+\node[font=\footnotesize\bfseries] at (6.05,.725) {Target};
+\foreach \y/\v/\p/\t in {.075/1/0x100/0x080,-.575/1/0x120/0x140,-1.225/0/---/---}{
+ \node at (2.8,\y) {\code{\v}};
+ \node at (4.15,\y) {\code{\p}};
+ \node at (6.05,\y) {\code{\t}};
+}
+\node[stage,minimum width=2.7cm,minimum height=1.0cm,fill=softgreen] (target) at (9.55,.075) {BTB hit\\target \code{0x080}};
+\draw[flow] (pc.east)--(2.4,.075);
+\node[font=\footnotesize,above] at (1.72,.10) {look up};
+\draw[flow] (7.0,.075)--(target.west);
+\node[font=\footnotesize,above] at (7.61,.10) {match};
+\end{tikzpicture}
+\par}\vspace{.08cm}
+\begin{itemize}\setlength{\itemsep}{5pt}
+\item \key{Hit}: a valid matching entry supplies the target. If the direction predictor predicts taken, fetch \code{0x080}; if not taken, fetch \code{0x104}.
+\item \key{Miss}: no valid matching entry. This pipeline fetches \code{PC+4} until EX supplies the actual next PC; redirect and flush if necessary.
+\end{itemize}
+\footnotesize EX updates BTB targets after resolution; a separate predictor predicts taken or not taken.
+\end{frame}
+
+\begin{frame}{A Two-Bit Predictor Learns a Loop Branch}
+\small A loop repeats a branch, so its past outcomes can help predict its next outcome.
+\par\vspace{.08cm}
+{\ttfamily\small
+\begin{tabular}{@{}l@{}}
+.Lloop: sub x0, x0, \#1 \\
+        cbnz x0, .Lloop
+\end{tabular}}
+\par\vspace{.1cm}
+The two-bit counter increases on taken and decreases on not taken, stopping at 00 and 11. States 00/01 predict not taken; 10/11 predict taken.
+\par\vspace{.08cm}
+\key{Assume:} \code{x0 = 4}, the BTB holds the target, and the counter starts at 01 (weakly not taken).
+\par\vspace{.08cm}{\centering
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{cllll}
+\toprule
+Visit & State before & Prediction & Actual & State after \\
+\midrule
+1 & 01 & Not taken & Taken & 10 \\
+2 & 10 & Taken & Taken & 11 \\
+3 & 11 & Taken & Taken & 11 \\
+4 & 11 & Taken & Not taken & 10 \\
+\bottomrule
+\end{tabular}
+\par}\vspace{.08cm}
+A strong prediction (00 or 11) survives one opposite outcome. Here the predictor misses twice; always predicting not taken would miss three times.
+\end{frame}
+
+\begin{frame}{Prediction in the Pipeline: Two Outcomes}
+\small
+Compare visits 2 and 4 of the preceding loop: one prediction is correct and one is wrong. The branch is fetched in cycle 1 and resolves in EX in cycle 3; assume a BTB hit.
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{cll}
+\toprule
+Cycle & Visit 2: predicted target is correct & Visit 4: branch falls through \\
+\midrule
+1 & Fetch \code{cbnz} & Fetch \code{cbnz} \\
+2 & Fetch first target instruction & Fetch first target instruction \\
+3 & Keep younger IF and ID slots & Invalidate younger IF and ID slots \\
+4 & Continue fetching along target path & Fetch at the branch's \code{PC + 4} \\
+\bottomrule
+\end{tabular}
+\end{center}
+A correct prediction costs no fetch slots here. A mismatch discards two younger slots. The branch already in EX and the older instructions continue. The wrong-path slots cannot commit a register or memory write.
+\end{frame}
+
+\begin{frame}{Reduce the Cost of a Misprediction}
+\small Earlier branch resolution can discard fewer instructions. Compare the saved slots with the extra hardware and operand timing needed.
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{lll}
+\toprule
+Resolve in & Ideal lost slots & What must be ready \\
+\midrule
+EX (baseline) & 2 (IF and ID) & Saved PC, target offset, and branch operand in EX \\
+ID & 1 (IF) & Target and branch condition in ID \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}\setlength{\itemsep}{8pt}
+\item A direct \code{b} has no register test. Decode may be able to redirect it early once the target is available.
+\item Moving the \code{cbnz} test to ID requires its register value a stage earlier. If an earlier instruction is still producing that value, ID may need forwarding or a stall.
+\item Earlier resolution saves a slot on a miss, but extra operand stalls or a longer clock can reduce the gain.
+\end{itemize}
+\end{frame}
+
+\sectiondivider{PART 5}{Complete Pipeline and Performance}
+
+\begin{frame}{Complete Pipeline with Hazard Control}
+\small Datapath and forwarding; stall, flush, and prediction recovery controls are expanded next.
+\par\vspace{.05cm}{\centering
+\begin{adjustbox}{max width=\textwidth}
+\begin{tikzpicture}[
+ font=\footnotesize,line cap=round,line join=round,
+ wire/.style={-{Stealth[length=1.35mm]},draw=navy,line width=.8pt},
+ ready/.style={-{Stealth[length=1.35mm]},draw=gold!85!black,line width=.8pt},
+ wbready/.style={-{Stealth[length=1.35mm]},draw=deepblue,line width=.8pt},
+ crossing/.style={preaction={draw=white,line width=2.8pt,-}},
+ pregview/.style={draw=navy,fill=gold!24,minimum width=.13cm,minimum height=2.5cm,inner sep=0pt},
+ hw/.style={draw=navy,fill=gold!18,minimum height=.85cm,align=center,font=\footnotesize},
+ controlbox/.style={draw=deepblue,dashed,fill=softpurple,align=center,font=\footnotesize}]
+% Fetch and the four pipeline boundaries.
+\node[hw,minimum width=.7cm,minimum height=.75cm] (pc) at (0,.2) {PC};
+\node[hw,minimum width=1.3cm,minimum height=1.1cm] (im) at (1.2,.2) {Instr.\\memory};
+\node[pregview] (fd) at (2.2,0) {};
+\node[hw,minimum width=1.5cm,minimum height=1.6cm] (rf) at (3.2,0) {Decode /\\register\\file};
+\node[pregview] (de) at (4.3,0) {};
+\node[pregview] (em) at (9.0,0) {};
+\node[hw,minimum width=1.3cm,minimum height=1.0cm] (dm) at (10.05,0) {Data\\memory};
+\node[pregview] (mw) at (11.0,0) {};
+\node[font=\footnotesize,above] at (2.2,1.28) {IF/ID};
+\node[font=\footnotesize,above left] at (4.3,1.28) {ID/EX};
+\node[font=\footnotesize,above left] at (8.85,1.28) {EX/MEM};
+\node[font=\footnotesize,above] at (11.0,1.28) {MEM/WB};
+\draw[wire] (pc.east)--(im.west);
+\draw[wire] (im.east)--(fd.west |- im.east);
+\draw[wire] (fd.east |- im.east)--(rf.west |- im.east);
+% Two actual forwarding muxes. The light outline groups their control ports.
+\draw[navy!30,dotted] (5.45,-1.05) rectangle (6.4,1.05);
+\foreach \y/\label in {.55/A,-.60/B}{
+ \draw[navy,fill=softorange,line width=.75pt] (5.6,\y-.35)--(5.6,\y+.35)--(6.3,\y)--cycle;
+ \node[font=\scriptsize] at (5.82,\y) {\label};
+}
+% Immediate selection and arithmetic/address calculation.
+\draw[navy,fill=softorange,line width=.75pt] (6.6,-1.05)--(6.6,-.15)--(7.2,-.60)--cycle;
+\node[font=\scriptsize] at (6.79,-.60) {mux};
+\node[font=\scriptsize,above] at (6.85,-.10) {ALUSrc};
+\node[draw=navy,fill=softgreen,minimum width=1.15cm,minimum height=1.5cm,align=center] (alu) at (8.1,0) {ALU};
+\draw[wire] (6.3,.55)--(alu.west |- 0,.55);
+\draw[wire] (6.3,-.60)--(6.45,-.60)--(6.45,-.40)--(6.6,-.40);
+\draw[wire] (7.2,-.60)--(alu.west |- 0,-.60);
+\draw[wire] (de.east |- 0,-1.05)--(4.5,-1.05)--(4.5,-1.30)--(6.45,-1.30)--(6.45,-.85)--(6.6,-.85);
+\node[font=\scriptsize,below,fill=white,inner sep=.6pt] at (5.0,-1.30) {immediate};
+\draw[wire] (alu.east)--(em.west);
+\draw[wire] (em.east)--(dm.west);
+% Writeback selects load data or the pipelined ALU result.
+\draw[navy,fill=softorange,line width=.75pt] (11.45,-.6)--(11.45,.6)--(12.1,0)--cycle;
+\node[font=\scriptsize] at (11.67,0) {WB};
+\draw[wire] (dm.east)--(mw.west);
+\draw[wire] (mw.east)--(11.2,0)--(11.2,.3)--(11.45,.3);
+\draw[wire] (9.2,0)--(9.2,-1.15)--(mw.west |- 0,-1.15);
+\draw[wire] (mw.east |- 0,-1.15)--(11.25,-1.15)--(11.25,-.3)--(11.45,-.3);
+\node[font=\scriptsize,below,fill=white,inner sep=.5pt] at (10.0,-1.15) {ALU result};
+\fill[navy] (9.2,0) circle (1pt);
+% Ready values return to both forwarding muxes, never into ID/EX.
+\draw[ready] (em.east)--(9.2,0)--(9.2,1.85)--(5.05,1.85)--(5.05,.80)--(5.6,.80);
+\draw[ready] (5.05,.80)--(5.05,-.35)--(5.6,-.35);
+\fill[gold!85!black] (5.05,.80) circle (1pt);
+\node[font=\footnotesize,above,fill=white,inner sep=.8pt] at (7.0,1.85) {Ready ALU result in EX/MEM};
+\draw[wbready,-] (12.1,0)--(12.5,0)--(12.5,2.5)--(4.7,2.5)--(4.7,.30);
+\draw[wbready,crossing] (4.7,.30)--(5.6,.30);
+\draw[wbready] (4.7,.30)--(4.7,-.85)--(5.6,-.85);
+\fill[deepblue] (4.7,.30) circle (1pt);
+\node[font=\footnotesize,above,fill=white,inner sep=.8pt] at (9.6,2.5) {Selected WB value (also writes the register file)};
+% The normal values cross the ready-value routes without joining them.
+\draw[wire,crossing] (rf.east |- 0,.55)--(de.west |- 0,.55);
+\draw[wire,crossing] (de.east |- 0,.55)--(5.6,.55);
+\draw[wire,crossing] (rf.east |- 0,-.60)--(de.west |- 0,-.60);
+\draw[wire,crossing] (de.east |- 0,-.60)--(5.6,-.60);
+\node[font=\scriptsize,above,fill=white,inner sep=.5pt] at (4.1,.62) {Rn};
+\node[font=\scriptsize,below,fill=white,inner sep=.5pt] at (4.1,-.65) {Rm/Rt};
+% Corrected Rt supplies the separate store field and the EX branch test.
+\draw[wire] (6.4,-.60)--(6.4,-1.65)--(8.65,-1.65)--(8.65,-.85)--(em.west |- 0,-.85);
+\draw[wire,crossing] (em.east |- 0,-.85)--(9.4,-.85)--(10.05,-.85)--(dm.south);
+\fill[navy] (6.4,-.60) circle (1pt);
+\node[font=\scriptsize,above,fill=white,inner sep=.5pt] at (7.75,-1.65) {store value (Rt)};
+\node[draw=navy,fill=softgreen,minimum width=2.8cm,minimum height=.8cm,align=center] (branch) at (8.4,-2.3) {Branch (EX)\\test / target / check};
+\draw[wire] (6.4,-1.65)--(6.4,-2.3)--(branch.west);
+\fill[navy] (6.4,-1.65) circle (1pt);
+\draw[wire] (branch.east)--(10.4,-2.3);
+\node[font=\footnotesize,anchor=west,align=left] at (10.45,-2.3) {actual next PC\\and mismatch};
+% Hazard metadata is gathered here; the following slide expands the actions.
+\node[controlbox,text width=3.4cm,minimum height=1.0cm] (hu) at (2.5,-2.3) {\textbf{Hazard unit}\\RAW / load-use\\source IDs vs dest IDs\\valid / RegWrite / load};
+\draw[ctrl,crossing] (hu.east)--(5.95,-2.3)--(5.95,-1.05);
+\node[font=\scriptsize,anchor=east,fill=white,inner sep=.5pt] at (5.8,-1.95) {ForwardA/B};
+% Prediction supplies a speculative next address before EX checks it.
+\node[controlbox,minimum width=2.6cm,minimum height=.75cm] (pred) at (.9,2.1) {Direction predictor\\and BTB};
+\draw[ctrl] (pc.north)--(0,1.1)--(.9,1.1)--(pred.south);
+\node[font=\scriptsize,anchor=west] at (0,1.05) {lookup PC};
+\draw[wire] (pred.west)--(-.8,2.1)--(-.8,.2)--(pc.west);
+\node[font=\scriptsize,anchor=east,align=right] at (-.85,1.25) {predicted\\next PC};
+\end{tikzpicture}
+\end{adjustbox}\par}\vspace{.05cm}
+\footnotesize A selects \code{Rn}; B selects \code{Rm}/\code{Rt}. IDs, valid bits, controls and predicted PC travel with each instruction.
+\end{frame}
+
+\begin{frame}{Stall, Flush, and Prediction Connections}
+\small Use the same current PC for instruction fetch and prediction lookup \key{in parallel}.
+\par\vspace{.05cm}{\centering
+\begin{tikzpicture}[
+ font=\small,line cap=round,line join=round,
+ data/.style={-{Stealth[length=1.7mm]},draw=navy,line width=.8pt},
+ info/.style={draw=deepblue,dashed,fill=softpurple,align=left,font=\footnotesize},
+ record/.style={draw=navy,fill=gold!24,align=center,minimum height=.85cm}]
+\node[record,minimum width=1.2cm,minimum height=.85cm] (pc) at (0,0) {Current\\PC};
+\node[record,minimum width=6.0cm,minimum height=.85cm] (im) at (4.3,.85) {Instruction memory: fetch at this PC};
+\node[info,text width=5.8cm,minimum width=6.0cm,minimum height=1.0cm,inner sep=3pt] (lookup) at (4.3,-.8)
+ {\textbf{BTB lookup}: hit/miss + target\\
+  \textbf{Direction predictor}: taken / not taken};
+\node[record,minimum width=4.0cm,minimum height=.85cm,font=\footnotesize] (regs) at (10.6,.85)
+ {IF/ID $\rightarrow$ ID/EX\\saved predicted next PC};
+\node[info,text width=4.3cm,minimum width=4.5cm,minimum height=1.1cm,inner sep=3pt] (rule) at (10.6,-.8)
+ {\textbf{Predicted next PC}\\
+  Hit and predicted taken:\\
+  BTB target; otherwise \code{PC+4}};
+% The current PC fans out to both operations; no branch decode is assumed here.
+\draw[navy,line width=.8pt] (pc.east)--(.9,0);
+\draw[data] (.9,0)--(.9,.85)--(im.west);
+\draw[data] (.9,0)--(.9,-.8)--(lookup.west);
+\fill[navy] (.9,0) circle (1.2pt);
+\draw[data] (im.east)--(regs.west);
+\draw[data] (lookup.east)--(rule.west);
+\draw[data] (rule.north)--(regs.south);
+\node[font=\scriptsize,anchor=west,fill=white,inner sep=.7pt] at (10.7,.04) {save prediction};
+% This is the predicted address for the following fetch, not the address of the current fetch.
+\draw[data] (rule.south)--(10.6,-1.65)--(0,-1.65)--(pc.south);
+\node[font=\footnotesize,below,fill=white,inner sep=.7pt] at (5.3,-1.65) {Address for the following fetch (unless held or corrected)};
+\end{tikzpicture}
+\par}\vspace{.05cm}
+\footnotesize EX compares the saved predicted next PC with the actual next PC; a mismatch redirects fetch.
+\par\vspace{.06cm}\small
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\rowcolors{2}{softgray}{white}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}p{6.0cm}>{\raggedright\arraybackslash}p{5.0cm}}
+\toprule
+\rowcolor{white}\textbf{Detected event} & \textbf{Hazard-unit action} & \textbf{Effect} \\
+\midrule
+RAW; ready & \code{ForwardA/B}: newest matching writer. & Use the ready value in EX. \\
+Load-use & \code{StallF=StallD=FlushE=1}. & Hold PC, IF/ID; bubble ID/EX. \\
+Wrong next PC & Redirect; \code{FlushD=FlushE=1}. & Discard IF/ID and ID/EX. \\
+\bottomrule
+\end{tabular}
+\par\vspace{.05cm}\footnotesize Older instructions in MEM and WB continue.
+\end{frame}
 
 \begin{frame}{Worked Sequence: Load, Add, Store, and Branch}
 
@@ -1036,8 +1898,8 @@ Use the branch instruction\textquotesingle s saved PC for the target. For \code{
 
 \begin{itemize}\setlength{\itemsep}{2pt}
   \item \code{ldr} to \code{add}: one stall, then MEM/WB-to-EX forwarding.
-  \item \code{add} to \code{str}: forward \code{x4} from EX/MEM into the store-data path in cycle 6.
-  \item \code{add} to \code{cbnz}: forward \code{x4} from MEM/WB into the branch test in cycle 7.
+  \item \code{add} to \code{str}: forward \code{x4} from EX/MEM to the store-data path in EX (cycle 6).
+  \item \code{add} to \code{cbnz}: forward \code{x4} from MEM/WB to the branch test in EX (cycle 7).
   \item The pipeline drains in $4+4+1=9$ cycles. Store and branch WB slots perform no register write.
 \end{itemize}
 
@@ -1048,7 +1910,7 @@ Use the branch instruction\textquotesingle s saved PC for the target. For \code{
 \begin{block}{Finite Run Under the Stated Model}
 $\text{cycles}=N+4+S+2B$\\[.1cm]
 $N$: correct-path instructions (stores and branches included; flushed work excluded).\\[.1cm]
-$S$: load-use stall cycles. \quad $B$: taken branches predicted not taken.\\[.1cm]
+$S$: load-use stall cycles. \quad $B$: branch mispredictions resolved in EX.\\[.1cm]
 Assume the counted penalties do not overlap and occur before the final drain.
 \end{block}
 \begin{center}
@@ -1061,7 +1923,7 @@ Assume the counted penalties do not overlap and occur before the final drain.
 \rowcolor{white}
 \textbf{Illustrative run} & \textbf{Calculation} \\
 \midrule
-100 instructions; 10 load-use stalls; 10 taken branches & $100+4+10+2(10)=134$ cycles. \\
+100 instructions; 10 load-use stalls; 10 branch mispredictions & $100+4+10+2(10)=134$ cycles. \\
 Average CPI & $134/100=1.34$. \\
 Pipelined time (nanoseconds, ns) & $134\times220\ \mathrm{ps}=29.48$ ns. \\
 Single-cycle baseline and speedup & $82$ ns; speedup $82/29.48\approx2.78$. \\
@@ -1075,9 +1937,9 @@ Hazards reduce the achieved speedup below the ideal long-stream value of 3.73.
 
 \begin{frame}{What the Simple Model Leaves Out}
 
+\small Real processors must handle cases beyond this fixed-stage example.
 \begin{itemize}\setlength{\itemsep}{7pt}
   \item \key{Longer operations:} cache misses and multi-cycle arithmetic can hold a stage for several cycles.
-  \item \key{Branch prediction:} real implementations may predict both direction and target. Incorrect predictions discard work.
   \item \key{Register ordering:} this model reads in ID and writes in WB, in program order. Out-of-order designs need additional bookkeeping.
   \item \key{AArch64 register views:} \code{w7} and \code{x7} refer to the same register; a write to \code{w7} clears the upper 32 bits of \code{x7}.
   \item \key{More complex instructions:} pre/post-indexed loads, paired transfers, and flag-setting operations need additional datapath and control support.
@@ -1086,16 +1948,14 @@ Hazards reduce the achieved speedup below the ideal long-stream value of 3.73.
 \end{frame}
 
 \begin{frame}{Topic 11 Summary}
-
-\begin{itemize}\setlength{\itemsep}{6pt}
-  \item \key{Pipelining:} overlap instructions to increase throughput. The five stages are IF, ID, EX, MEM, and WB.
-  \item \key{Clock and timing:} the slowest stage plus register overhead sets the clock period. An ideal $N$-instruction run takes $N+4$ cycles.
-  \item \key{Pipeline state:} retain each instruction\textquotesingle s operands, PC, destination, and control signals across stage boundaries.
-  \item \key{Data hazards:} forward available results. In our model, an immediate load-use dependence still needs one stall.
-  \item \key{Control hazards:} an EX-resolved taken branch flushes two younger slots under sequential prediction.
-  \item \key{Correctness:} a store writes memory rather than a register. Bubbles and flushed instructions enable no architectural writes.
+\begin{itemize}\setlength{\itemsep}{7pt}
+\item \key{Timing:} a common clock accommodates the slowest stage plus register overhead. Without stalls or flushes, $N$ instructions take $N+4$ cycles.
+\item \key{Pipeline state:} data, source/destination IDs, valid bits, PC, and controls must remain associated with the same instruction.
+\item \key{Forwarding:} check used sources and valid writes. Prefer the newest matching writer; forward only a ready result, separately for each source register.
+\item \key{Load-use:} a needed load result is not ready for the following EX cycle. Hold PC and IF/ID, insert a bubble into ID/EX, and let the load advance.
+\item \key{Control recovery:} predict a next PC. An EX mismatch redirects fetch and invalidates two younger slots.
+\item \key{Correctness:} invalid slots enable no memory or register writes. The hazard unit supplies forwarding and hold/clear controls.
 \end{itemize}
-
 \end{frame}
 
 \begin{frame}{Self-Test 1: Principles and Timing}
@@ -1111,24 +1971,24 @@ Hazards reduce the achieved speedup below the ideal long-stream value of 3.73.
 \end{frame}
 
 \begin{frame}{Self-Test 2: Datapath and Data Hazards}
-
+\small
 \begin{enumerate}\setlength{\itemsep}{8pt}
-\item Trace \code{ldr x7, [x5, \#16]} through all five stages. If \code{x5 = 0x1000}, what address is read? What is the unsigned-offset \code{imm12} field?
-\item For \code{str x7, [x5, \#16]}, identify the base register and store-data register. Which stage writes memory, and why is \code{RegWrite = 0}?
-\item \code{add x7, x5, x6} supplies \code{x7} to a following \code{sub}. Give the forwarding path and stall count. Repeat with \code{ldr x7, [x5]} as the producer; both consumers need \code{x7} in EX.
-\item During a load-use stall, which two state elements are held, where is the bubble inserted, and why must the older load continue?
-\item Why must a hazard detector recognize a dependence from a write to \code{w7} to a later read of \code{x7}?
+\item A load writing \code{x7} is in WB while an instruction writing \code{x10} is in ID. Which destination and write-enable must control the WB write, and why?
+\item For \code{ldr}, \code{str}, and \code{cbz}, identify the sources the hazard unit must test. Why must it ignore unused instruction fields? How are \code{w7} and \code{x7} related?
+\item Two older instructions both write \code{x7}: the newer is in MEM, the older in WB, and an instruction reading \code{x7} is in EX. Which value wins? What if the newer writer is a load whose data is not ready?
+\item Compare \code{add x7, x5, x6; sub x8, x7, x9} with \code{ldr x7, [x5]; sub x8, x7, x9}. Give the forwarding source and stall count for each.
+\item Explain the difference between a stall and a bubble. During LoadUse, which registers hold, where is the bubble inserted, and why must the load advance?
 \end{enumerate}
-
 \end{frame}
 
 \begin{frame}{Self-Test 3: Control Flow and Performance}
 
-\begin{enumerate}\setlength{\itemsep}{8pt}
-\item A taken \code{cbz} resolves in EX in cycle 3 under sequential prediction. Which younger slots are flushed, and in which cycle can target fetch begin?
+\small\begin{enumerate}\setlength{\itemsep}{4pt}
+\item A taken \code{cbz} resolves in EX in cycle 3 under sequential prediction. Which two pipeline registers are cleared, which instructions are discarded, and when can target fetch begin? Does \code{FlushE} discard the branch itself?
 \item How do the operands of \code{cbz x7, .Lzero} differ from those of \code{cmp x7, x8; b.eq .Lequal}? Which sequence depends on NZCV?
 \item For \code{ldr x3, [x0]; add x4, x3, x2; str x4, [x1]}, draw the timing diagram with forwarding. Identify the stall and the path supplying store data.
 \item A 100-instruction run has 8 load-use stalls and 6 taken branches predicted not taken. Assume isolated penalties and full drain. Calculate cycles, CPI, and execution time with a 220 ps clock.
+\item A loop branches taken three times, then falls through. Starting at weakly not taken, trace the two-bit predictor and count misses.
 \item Why must flushing a wrong-path \code{str} disable its memory write? Would clearing only its register-write control be sufficient?
 \end{enumerate}
 
@@ -1143,4 +2003,8 @@ Hazards reduce the achieved speedup below the ideal long-stream value of 3.73.
 % Berkeley CS61C, data/control hazards: https://notes.cs61c.org/content/pipeline-hazards/data-hazards/
 % https://notes.cs61c.org/content/pipeline-hazards/control-hazards/
 
+% Reference comparison: uploaded Pipelined Microarchitecture.pdf (A32), pp. 7--19, 27--44, 49--59.
+% A64 adaptation: PC is not a GPR; branch targets use the branch instruction's own PC.
+% Only actual source operands participate in hazards; A/B and destination IDs are decoded normalisations.
+% EX branch resolution; register reads in ID, writes in WB; store data acquired in EX; no late MEM bypass.
 \end{document}
